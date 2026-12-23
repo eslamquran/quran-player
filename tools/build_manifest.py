@@ -88,6 +88,30 @@ def mp4_duration(path):
     got = walk(0, len(data))
     return round(got, 2) if got else 0
 
+ADTS_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+
+def adts_duration(path):
+    """Raw ADTS AAC (an .aac/.m4a stream of frames, 1024 samples each)."""
+    data = open(path, "rb").read()
+    i, frames, rate, n = 0, 0, 0, len(data)
+    while i + 7 <= n:
+        if data[i] != 0xFF or (data[i + 1] & 0xF6) != 0xF0:
+            i += 1
+            continue
+        sr_idx = (data[i + 2] >> 2) & 0x0F
+        if sr_idx >= len(ADTS_RATES):
+            i += 1
+            continue
+        frame_len = ((data[i + 3] & 0x03) << 11) | (data[i + 4] << 3) | ((data[i + 5] & 0xE0) >> 5)
+        if frame_len < 7:
+            i += 1
+            continue
+        if not rate:
+            rate = ADTS_RATES[sr_idx]
+        frames += 1
+        i += frame_len
+    return round(frames * 1024 / rate, 2) if rate and frames else 0
+
 def duration(path):
     """Length in seconds, without needing ffmpeg on the machine."""
     try:
@@ -95,6 +119,12 @@ def duration(path):
                               "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60)
         if out.returncode == 0 and out.stdout.strip():
             return round(float(out.stdout.strip()), 2)
+    except Exception:
+        pass
+    try:
+        head = open(path, "rb").read(2)
+        if len(head) == 2 and head[0] == 0xFF and (head[1] & 0xF6) == 0xF0:
+            return adts_duration(path)
     except Exception:
         pass
     ext = os.path.splitext(path)[1].lower()
