@@ -1,0 +1,29 @@
+name: تحديث القائمة
+on:
+  push:
+    paths:
+      - "audio/**"
+      - "recordings.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build manifest
+        run: python3 tools/build_manifest.py
+      - name: Commit manifest
+        run: |
+          git config user.name "quran-site-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add manifest.json
+          if git diff --cached --quiet; then
+            echo "no change"
+          else
+            git commit -m "تحديث قائمة التسجيلات"
+            git push
+          fi
