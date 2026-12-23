@@ -25,5 +25,6 @@ jobs:
             echo "no change"
           else
             git commit -m "تحديث قائمة التسجيلات"
+            git pull --rebase --autostash origin main || true
             git push
           fi
