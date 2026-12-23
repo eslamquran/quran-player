@@ -22,13 +22,90 @@ def slug_for(reciter, seen):
     s = re.sub(r"[^a-z0-9]+", "-", reciter.lower()).strip("-")
     return s or "r" + str(len(seen) + 1)
 
+MP3_BITRATES = {
+    (1, 1): [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
+    (1, 2): [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+    (1, 3): [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+    (2, 1): [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256],
+    (2, 2): [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+    (2, 3): [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+}
+MP3_RATES = {1: [44100, 48000, 32000], 2: [22050, 24000, 16000], 25: [11025, 12000, 8000]}
+
+def mp3_duration(path):
+    data = open(path, "rb").read()
+    i = 0
+    if data[:3] == b"ID3" and len(data) > 10:
+        i = 10 + ((data[6] & 0x7F) << 21 | (data[7] & 0x7F) << 14 | (data[8] & 0x7F) << 7 | (data[9] & 0x7F))
+    while i + 4 < len(data):
+        if data[i] == 0xFF and (data[i + 1] & 0xE0) == 0xE0:
+            h = data[i:i + 4]
+            ver_bits = (h[1] >> 3) & 0x03
+            layer_bits = (h[1] >> 1) & 0x03
+            br_idx = (h[2] >> 4) & 0x0F
+            sr_idx = (h[2] >> 2) & 0x03
+            ver = {3: 1, 2: 2, 0: 25}.get(ver_bits)
+            layer = {3: 1, 2: 2, 1: 3}.get(layer_bits)
+            if ver and layer and 0 < br_idx < 15 and sr_idx < 3:
+                kbps = MP3_BITRATES[(1 if ver == 1 else 2, layer)][br_idx]
+                if kbps:
+                    return round((len(data) - i) * 8 / (kbps * 1000), 2)
+        i += 1
+    return 0
+
+def mp4_duration(path):
+    data = open(path, "rb").read()
+
+    def walk(start, end):
+        i = start
+        while i + 8 <= end:
+            size = int.from_bytes(data[i:i + 4], "big")
+            typ = data[i + 4:i + 8]
+            if size == 1:
+                size = int.from_bytes(data[i + 8:i + 16], "big")
+                body = i + 16
+            else:
+                body = i + 8
+            if size < 8:
+                return None
+            if typ in (b"moov", b"trak", b"mdia"):
+                got = walk(body, i + size)
+                if got:
+                    return got
+            if typ == b"mvhd":
+                ver = data[body]
+                if ver == 1:
+                    ts = int.from_bytes(data[body + 20:body + 24], "big")
+                    du = int.from_bytes(data[body + 24:body + 32], "big")
+                else:
+                    ts = int.from_bytes(data[body + 12:body + 16], "big")
+                    du = int.from_bytes(data[body + 16:body + 20], "big")
+                if ts:
+                    return du / ts
+            i += size
+        return None
+
+    got = walk(0, len(data))
+    return round(got, 2) if got else 0
+
 def duration(path):
+    """Length in seconds, without needing ffmpeg on the machine."""
     try:
         out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                               "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60)
-        return round(float(out.stdout.strip()), 2)
+        if out.returncode == 0 and out.stdout.strip():
+            return round(float(out.stdout.strip()), 2)
     except Exception:
-        return 0
+        pass
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        if ext == ".mp3":
+            return mp3_duration(path)
+        if ext in (".m4a", ".mp4", ".aac", ".mov"):
+            return mp4_duration(path)
+    except Exception:
+        pass
+    return 0
 
 def first_ayah(n, ayah):
     if not ayah:
