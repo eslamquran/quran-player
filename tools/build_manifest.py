@@ -112,6 +112,18 @@ def adts_duration(path):
         i += frame_len
     return round(frames * 1024 / rate, 2) if rate and frames else 0
 
+def to_mp3(src, dst):
+    """A phone upload is often an .m4a that is really raw ADTS AAC, and Safari
+    refuses that when the server sends it as audio/mp4. Anything that is not an
+    mp3 is converted to the same mono 96k mp3 the rest of the collection uses."""
+    try:
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-ac", "1", "-ar", "44100",
+                            "-codec:a", "libmp3lame", "-b:a", "96k", dst],
+                           capture_output=True, text=True, timeout=300)
+        return r.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0
+    except Exception:
+        return False
+
 def duration(path):
     """Length in seconds, without needing ffmpeg on the machine."""
     try:
@@ -141,12 +153,14 @@ def first_ayah(n, ayah):
     if not ayah:
         return ""
     url = "https://api.alquran.cloud/v1/ayah/%d:%d/quran-simple" % (n, ayah)
-    for _ in range(2):
+    for _ in range(3):
         try:
             with urllib.request.urlopen(url, timeout=20) as r:
-                t = json.load(r)["data"]["text"].strip()
+                t = json.load(r)["data"]["text"].replace("\ufeff", "").strip()
             toks = t.split()
-            if toks and norm(toks[0]) == "بسم":
+            # the API prefixes the basmala to the first ayah of a surah; it is
+            # only stripped when it is a prefix, not when it is the ayah itself
+            if toks and norm(toks[0]) == "بسم" and not (n == 1 and ayah == 1):
                 t = " ".join(toks[4:])
             return t
         except Exception:
@@ -161,6 +175,13 @@ def main():
         sys.exit("recordings.txt is missing")
     audio = files_in_audio()
     entries, seen_slugs = [], {}
+    previous = {}
+    if os.path.exists(OUT):
+        try:
+            for e in json.load(open(OUT, encoding="utf-8")).get("surahs", []):
+                previous[(int(e.get("n", 0)), int(e.get("from", 0) or 0), int(e.get("to", 0) or 0))] = e.get("first") or ""
+        except Exception:
+            previous = {}
     for lineno, raw in enumerate(open(LIST, encoding="utf-8"), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -198,15 +219,23 @@ def main():
             errors.append("سطر %d: الملف '%s' مش موجود في فولدر audio" % (lineno, name))
             continue
         path = os.path.join(AUDIO, actual)
+        if os.path.splitext(actual)[1].lower() != ".mp3":
+            conv = os.path.splitext(actual)[0] + ".mp3"
+            convp = os.path.join(AUDIO, conv)
+            if os.path.exists(convp) or to_mp3(path, convp):
+                actual, path = conv, convp
+            else:
+                print("note: %s is not an mp3 and could not be converted; using it as it is" % actual)
         if reciter not in seen_slugs:
             seen_slugs[reciter] = SLUGS.get(reciter) or slug_for(reciter, seen_slugs)
+        first = first_ayah(n, frm) or previous.get((n, frm, to), "")
         entries.append({
             "n": n, "from": frm, "to": to,
             "url": "audio/" + actual,
             "reciter": reciter,
             "dur": duration(path),
             "name": "",
-            "first": first_ayah(n, frm),
+            "first": first,
             "size": os.path.getsize(path),
         })
     if errors:
